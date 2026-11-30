@@ -35,16 +35,47 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '8.9'
-          # The project is unzipped outside the repository, so the cache step cannot see it.
-          cache-disabled: true
-
+      # The app uses no libraries, so it is built directly with the Android SDK tools
+      # already on the runner. Nothing is downloaded from Maven (which sent "429 Too Many Requests").
       - name: Build APK
         run: |
-          gradle -p "$PROJECT_DIR" assembleDebug --no-daemon --stacktrace
-          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" Hisaab-Calculator.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          MAIN="$PROJECT_DIR/app/src/main"
+          OUT="$RUNNER_TEMP/apk"
+          for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$JAR"; do
+            test -e "$f" || { echo "::error::Missing Android tool: $f"; exit 1; }
+          done
+          mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
+
+          # Add the package name to a copy of the manifest
+          sed 's|<manifest |<manifest package="com.hisaab.calculator" |' \
+            "$MAIN/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
+
+          echo "1/5 resources"
+          "$BT/aapt2" compile --dir "$MAIN/res" -o "$OUT/res/"
+          "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" \
+            --manifest "$OUT/AndroidManifest.xml" -A "$MAIN/assets" --java "$OUT/gen" \
+            --min-sdk-version 24 --target-sdk-version 35 \
+            --version-code "$GITHUB_RUN_NUMBER" --version-name "1.0.$GITHUB_RUN_NUMBER" \
+            "$OUT"/res/*.flat
+
+          echo "2/5 Java"
+          javac --release 11 -classpath "$JAR" -d "$OUT/classes" $(find "$MAIN/java" "$OUT/gen" -name '*.java')
+
+          echo "3/5 dex"
+          "$BT/d8" --release --min-api 24 --lib "$JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+          (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes*.dex)
+
+          echo "4/5 align and sign"
+          "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+          "$BT/apksigner" sign --ks "$PROJECT_DIR/app/debug.keystore" --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android \
+            --out Hisaab-Calculator.apk "$OUT/aligned.apk"
+
+          echo "5/5 check"
+          "$BT/apksigner" verify --verbose Hisaab-Calculator.apk
+          unzip -l Hisaab-Calculator.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
