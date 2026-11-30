@@ -1,0 +1,53 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Unzip project
+        run: |
+          ZIP=$(ls -1 Hisaab*.zip 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "::error::Upload HisaabCalculator.zip to the root of the repository"
+            exit 1
+          fi
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/src"
+          SETTINGS=$(find "$RUNNER_TEMP/src" -name settings.gradle -print -quit)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::settings.gradle was not found inside the zip"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-provider: basic
+
+      - name: Build APK
+        run: |
+          gradle -p "$PROJECT_DIR" assembleDebug --no-daemon --stacktrace
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" Hisaab-Calculator.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: Hisaab-Calculator.apk
+          archive: false
+          if-no-files-found: error
