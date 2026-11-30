@@ -38,7 +38,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
-          cache-provider: basic
+          # The project is unzipped outside the repository, so the cache step cannot see it.
+          cache-disabled: true
 
       - name: Build APK
         run: |
